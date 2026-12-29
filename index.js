@@ -4,7 +4,7 @@ import express from 'express'
 import cors from 'cors'
 import { MongoClient, ObjectId } from 'mongodb';
 import Stripe from "stripe";
-
+import { jwtVerify, createRemoteJWKSet } from 'jose'
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
 const app = express()
@@ -36,6 +36,7 @@ const paymentCollection = db.collection('payments')
 app.get('/', (req, res) => {
     res.send('Server is running!')
 })
+
 // Get all available menu categories
 app.get("/menu-categories", async (req, res) => {
     try {
@@ -964,80 +965,80 @@ app.delete("/users/:id", async (req, res) => {
 // Payments Related APIs
 
 app.post("/payments/checkout-verify", async (req, res) => {
-  const { sessionId } = req.body;
+    const { sessionId } = req.body;
 
-  if (!sessionId) {
-    return res.send({
-      success: false,
-      message: "Session ID is required",
-    });
-  }
-
-  const {
-    status,
-    payment_status,
-    customer_email,
-    metadata,
-    payment_intent,
-  } = await stripe.checkout.sessions.retrieve(sessionId);
-
-  // 1. Check if this is a used session
-  // 2. Check if the session ID belongs to the currently logged-in user
-  // 3. Insert sessionId into the payment Collection
-  // 4. Update user information as a premium user
-
-  if (status === "complete" && payment_status === "paid") {
-    const sessionQuery = { sessionId };
-
-    const existingPayment = await paymentCollection.findOne(sessionQuery);
-
-    if (existingPayment) {
-      return res.send({
-        success: false,
-        message: "Payment already verified",
-      });
+    if (!sessionId) {
+        return res.send({
+            success: false,
+            message: "Session ID is required",
+        });
     }
 
-    const payment = {
-      sessionId,
-      status,
-      payment_status,
-      customer_email,
-      userId: metadata.userId,
-      payment_date: new Date(),
-      payment_intent,
-    };
+    const {
+        status,
+        payment_status,
+        customer_email,
+        metadata,
+        payment_intent,
+    } = await stripe.checkout.sessions.retrieve(sessionId);
 
-    const result = await paymentCollection.insertOne(payment);
+    // 1. Check if this is a used session
+    // 2. Check if the session ID belongs to the currently logged-in user
+    // 3. Insert sessionId into the payment Collection
+    // 4. Update user information as a premium user
 
-    // Update the user table
-    const query = {
-      _id: new ObjectId(metadata.userId),
-    };
+    if (status === "complete" && payment_status === "paid") {
+        const sessionQuery = { sessionId };
 
-    console.log("Updating user to premium:", query);
+        const existingPayment = await paymentCollection.findOne(sessionQuery);
 
-    const updatedDoc = {
-      $set: {
-        premium: true,
-      },
-    };
+        if (existingPayment) {
+            return res.send({
+                success: false,
+                message: "Payment already verified",
+            });
+        }
 
-    const updateResult = await usersCollection.updateOne(query, updatedDoc);
+        const payment = {
+            sessionId,
+            status,
+            payment_status,
+            customer_email,
+            userId: metadata.userId,
+            payment_date: new Date(),
+            payment_intent,
+        };
+
+        const result = await paymentCollection.insertOne(payment);
+
+        // Update the user table
+        const query = {
+            _id: new ObjectId(metadata.userId),
+        };
+
+        console.log("Updating user to premium:", query);
+
+        const updatedDoc = {
+            $set: {
+                premium: true,
+            },
+        };
+
+        const updateResult = await usersCollection.updateOne(query, updatedDoc);
+
+        res.send({
+            success: true,
+            result,
+            updateResult,
+        });
+
+        return;
+    }
 
     res.send({
-      success: true,
-      result,
-      updateResult,
+        success: false,
+        message: "Payment verification failed",
     });
-
-    return;
-  }
-
-  res.send({
-    success: false,
-    message: "Payment verification failed",
-  });
 });
 
 
