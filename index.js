@@ -36,6 +36,92 @@ const paymentCollection = db.collection('payments')
 app.get('/', (req, res) => {
     res.send('Server is running!')
 })
+// Get all available menu categories
+app.get("/menu-categories", async (req, res) => {
+    try {
+        const result = await menus.find(
+            {},
+            {
+                projection: {
+                    category: 1,
+                    "menuData.category": 1,
+                },
+            }
+        ).toArray();
+
+        const categoryMap = new Map();
+
+        result.forEach((item) => {
+            const categoryNames = [
+                item.category,
+                item.menuData?.category,
+            ];
+
+            categoryNames.forEach((name) => {
+                if (typeof name === "string" && name.trim()) {
+                    const value = name.trim();
+
+                    if (!categoryMap.has(value.toLowerCase())) {
+                        categoryMap.set(value.toLowerCase(), value);
+                    }
+                }
+            });
+        });
+
+        const categories = [...categoryMap.values()].sort();
+
+        res.send(categories);
+
+    } catch (error) {
+        console.error("Get categories error:", error);
+
+        res.status(500).send({
+            message: "Failed to fetch categories",
+        });
+    }
+});
+// Verify that the request comes from our Next.js server
+const getMenuAccessUser = async (req) => {
+    const secret = process.env.INTERNAL_API_SECRET;
+
+    if (
+        !secret ||
+        req.get("x-internal-api-secret") !== secret
+    ) {
+        return null;
+    }
+
+    const email = req.get("x-user-email");
+
+    if (!email) {
+        return null;
+    }
+
+    return await usersCollection.findOne({ email });
+};
+
+
+// Check whether the user can access all menus
+const canAccessAllMenus = (user) => {
+    return (
+        user?.premium === true ||
+        user?.role === "vendor" ||
+        user?.role === "admin"
+    );
+};
+
+
+// Get the same six allowed menus every time
+const getFreeMenuIds = async () => {
+    const freeMenus = await menus
+        .find({})
+        .sort({ _id: 1 })
+        .limit(6)
+        .project({ _id: 1 })
+        .toArray();
+
+    return freeMenus.map((item) => item._id);
+};
 // menus api 
 
 // Get menus
@@ -48,7 +134,22 @@ app.get("/menus", async (req, res) => {
             query.email = req.query.email;
         }
 
-        const result = await menus.find(query).toArray();
+        // Get logged-in user
+        const user = await getMenuAccessUser(req);
+
+        // Free users can access only six fixed menus
+        if (!canAccessAllMenus(user)) {
+            const allowedMenuIds = await getFreeMenuIds();
+
+            query._id = {
+                $in: allowedMenuIds,
+            };
+        }
+
+        const result = await menus
+            .find(query)
+            .sort({ _id: 1 })
+            .toArray();
 
         const formattedMenus = result.map((item) => ({
             ...item,
@@ -63,19 +164,72 @@ app.get("/menus", async (req, res) => {
         console.error("Get menus error:", error);
 
         res.status(500).send({
+            success: false,
             message: "Failed to fetch menu items",
         });
     }
 });
 
 //single menu
-app.get('/menus/:id', async (req, res) => {
-    const id = req.params.id
-    const details = await menus.findOne({
-        _id: new ObjectId(id)
-    })
-    res.send(details)
-})
+app.get("/menus/:id", async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({
+                success: false,
+                message: "Invalid menu ID",
+            });
+        }
+
+        const menu = await menus.findOne({
+            _id: new ObjectId(id),
+        });
+
+        if (!menu) {
+            return res.status(404).send({
+                success: false,
+                message: "Menu not found",
+            });
+        }
+
+        const user = await getMenuAccessUser(req);
+
+        // Check free user access
+        if (!canAccessAllMenus(user)) {
+            const allowedMenuIds = await getFreeMenuIds();
+
+            const hasAccess = allowedMenuIds.some(
+                (menuId) =>
+                    menuId.toString() === menu._id.toString()
+            );
+
+            if (!hasAccess) {
+                return res.status(403).send({
+                    success: false,
+                    message: "Upgrade to Premium to access this menu",
+                });
+            }
+        }
+
+        const formattedMenu = {
+            ...menu,
+            ...(menu.menuData || {}),
+            _id: menu._id,
+            email: menu.email,
+        };
+
+        res.send(formattedMenu);
+
+    } catch (error) {
+        console.error("Get single menu error:", error);
+
+        res.status(500).send({
+            success: false,
+            message: "Failed to fetch menu details",
+        });
+    }
+});
 //post menu
 app.post('/menus', async (req, res) => {
     const postData = req.body
